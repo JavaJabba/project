@@ -1,2 +1,10 @@
-ns-3-dev/
 .github/
+.venv/
+__pycache__/
+*.pyc
+experiments/logs/
+experiments/models/
+experiments/results/
+.pytest_cache/
+*.log
+old_docs/
