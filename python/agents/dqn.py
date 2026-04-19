@@ -62,13 +62,13 @@ class Args:
     # Training — values from project spec
     total_timesteps:        int   = 500_000
     learning_rate:          float = 1e-4    # DQN spec
-    buffer_size:            int   = 10_000  # DQN spec
+    buffer_size:            int   = 100_000 # increased: retain good experiences longer
     gamma:                  float = 0.99
-    target_network_frequency: int = 100     # hard copy every 100 steps; DQN spec
-    batch_size:             int   = 64      # DQN spec
+    target_network_frequency: int = 500     # less frequent: stabilise Q-estimates
+    batch_size:             int   = 128     # larger: reduce gradient noise
     start_e:                float = 0.9     # DQN spec
-    end_e:                  float = 0.01    # DQN spec
-    exploration_fraction:   float = 0.5     # fraction of total_timesteps for ε decay
+    end_e:                  float = 0.05   # residual stochasticity after ε decay
+    exploration_fraction:   float = 0.7    # slower decay: exploration ends at step 35K
     learning_starts:        int   = 1_000   # steps before first gradient update
     train_frequency:        int   = 4       # update every N environment steps
 
@@ -223,7 +223,8 @@ if __name__ == "__main__":
                 f"  return={sum(ep_rewards):.3f}"
                 f"  eps={epsilon:.3f}"
                 f"  throughput={info['throughput']:.1f}Mbps"
-                f"  fairness={info['fairness']:.3f}"
+                f"  fairness={info['fairness']:.3f}",
+                flush=True,
             )
             ep_rewards, ep_infos = [], []
             episode += 1

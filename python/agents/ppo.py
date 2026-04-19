@@ -56,20 +56,25 @@ class Args:
 
     # Training — values from project spec
     total_timesteps: int   = 500_000
-    learning_rate:   float = 3e-4    # PPO spec
-    num_steps:       int   = 2048    # rollout length per update; PPO spec
-    anneal_lr:       bool  = True
+    learning_rate:   float = 1e-3    # raised: prior LR left clipfrac at 0.6% (need ~10%)
+    num_steps:       int   = 512     # shorter rollout → more update iterations at 50K steps
+    anneal_lr:       bool  = False   # disabled: LR anneals to ~0 too fast at 50K steps
     gamma:           float = 0.99
     gae_lambda:      float = 0.95
-    num_minibatches: int   = 16      # → minibatch_size = 2048 // 16 = 128 (PPO spec)
-    update_epochs:   int   = 10      # PPO spec
+    num_minibatches: int   = 4       # → minibatch_size = 512 // 4 = 128
+    update_epochs:   int   = 4       # fewer epochs: avoid overfitting single rollout
     norm_adv:        bool  = True
-    clip_coef:       float = 0.2     # PPO spec
-    clip_vloss:      bool  = True
-    ent_coef:        float = 0.01
+    # Per-AP ratio clipping: clip_coef is applied independently to each AP's ratio,
+    # so the standard 0.2 from the paper applies correctly to the factored action space.
+    clip_coef:       float = 0.2
+    clip_vloss:      bool  = False   # paper uses plain MSE; clipped form suppresses critic
+    # ent_coef must be small: with 6 APs the summed entropy ≈ 19 nats (99% of max) and
+    # at 0.05 the entropy term is 16-100× larger than pg_loss, completely silencing it.
+    ent_coef_start:  float = 0.003   # entropy coefficient annealed from start → end
+    ent_coef_end:    float = 0.0003
     vf_coef:         float = 0.5
     max_grad_norm:   float = 0.5
-    target_kl: float | None = None   # early-stop KL threshold; None = disabled
+    target_kl: float | None = None  # let per-AP clipping handle trust-region; no early stop  # KL early-stop: guard against large policy updates
 
     # Computed at runtime — do not set via CLI
     batch_size:     int = 0
@@ -91,12 +96,15 @@ def layer_init(layer: nn.Linear, std: float = np.sqrt(2), bias_const: float = 0.
 class Agent(nn.Module):
     """Actor-Critic for MultiDiscrete([num_channels]*num_aps).
 
-    Critic : obs → 64 → Tanh → 64 → Tanh → scalar value.
-    Actor  : shared trunk (obs → 64 → Tanh → 64 → Tanh) then num_aps
-             independent Linear heads, each producing num_channels channel-selection
-             logits.  A separate Categorical is formed per AP; log-prob and
-             entropy are summed across APs (factored-action assumption —
-             valid because each AP decides independently given the global obs).
+    Critic : fully independent obs → 128 → Tanh → 128 → Tanh → scalar value.
+             Decoupled from the actor: separate weights, updated via its own
+             optimizer so that value gradients cannot corrupt policy gradients
+             through a shared trunk (gap vs. paper Algorithm 2 L14/L15).
+    Actor  : independent trunk (obs → 128 → Tanh → 128 → Tanh) then num_aps
+             independent Linear heads, each producing num_channels channel-
+             selection logits.  A separate Categorical is formed per AP;
+             log-prob and entropy are summed across APs (factored-action
+             assumption — valid because each AP decides independently).
     """
 
     def __init__(self, obs_dim: int, num_aps: int, num_channels: int = 25) -> None:
@@ -105,22 +113,22 @@ class Agent(nn.Module):
         self.num_channels = num_channels
 
         self.critic = nn.Sequential(
-            layer_init(nn.Linear(obs_dim, 64)),
+            layer_init(nn.Linear(obs_dim, 128)),
             nn.Tanh(),
-            layer_init(nn.Linear(64, 64)),
+            layer_init(nn.Linear(128, 128)),
             nn.Tanh(),
-            layer_init(nn.Linear(64, 1), std=1.0),
+            layer_init(nn.Linear(128, 1), std=1.0),
         )
         # Trunk shared across all AP heads
         self.actor_trunk = nn.Sequential(
-            layer_init(nn.Linear(obs_dim, 64)),
+            layer_init(nn.Linear(obs_dim, 128)),
             nn.Tanh(),
-            layer_init(nn.Linear(64, 64)),
+            layer_init(nn.Linear(128, 128)),
             nn.Tanh(),
         )
         # One output head per AP; small std → near-uniform initial policy
         self.actor_heads = nn.ModuleList([
-            layer_init(nn.Linear(64, self.num_channels), std=0.01)
+            layer_init(nn.Linear(128, self.num_channels), std=0.01)
             for _ in range(num_aps)
         ])
 
@@ -139,11 +147,11 @@ class Agent(nn.Module):
                     actions instead of sampling (used during the PPO update).
         Returns:
             action:   (batch, num_aps) int64
-            log_prob: (batch,)  sum of per-AP log-probs under the current policy
+            log_prob: (batch, num_aps)  per-AP log-probs under the current policy
             entropy:  (batch,)  sum of per-AP entropies
             value:    (batch, 1)
         """
-        trunk  = self.actor_trunk(x)                                            # (batch, 64)
+        trunk  = self.actor_trunk(x)                                            # (batch, 128)
         logits = torch.stack([h(trunk) for h in self.actor_heads], dim=1)       # (batch, num_aps, 36)
         dists  = [Categorical(logits=logits[:, i]) for i in range(self.num_aps)]
 
@@ -152,7 +160,7 @@ class Agent(nn.Module):
 
         log_prob = torch.stack(
             [dists[i].log_prob(action[:, i]) for i in range(self.num_aps)], dim=1
-        ).sum(dim=1)                                                             # (batch,)
+        )                                                                        # (batch, num_aps)
 
         entropy = torch.stack(
             [d.entropy() for d in dists], dim=1
@@ -168,7 +176,7 @@ class Agent(nn.Module):
 if __name__ == "__main__":
     args = tyro.cli(Args)
     args.batch_size     = args.num_steps                           # single env → batch = rollout length
-    args.minibatch_size = args.batch_size // args.num_minibatches  # 2048 // 16 = 128
+    args.minibatch_size = args.batch_size // args.num_minibatches  # 512 // 4 = 128
     args.num_iterations = args.total_timesteps // args.batch_size
 
     run_name  = f"{args.exp_name}__{args.num_aps}ap__{args.seed}__{int(time.time())}"
@@ -201,14 +209,18 @@ if __name__ == "__main__":
     obs_dim      = int(np.prod(env.observation_space.shape))  # num_aps * 4
     num_channels = int(env.action_space.nvec[0])               # 25 (5 GHz only)
 
-    # Agent & optimiser
-    agent     = Agent(obs_dim, args.num_aps, num_channels).to(device)
-    optimizer = optim.Adam(agent.parameters(), lr=args.learning_rate, eps=1e-5)
+    # Agent & decoupled optimizers (paper Algorithm 2: actor θ and critic ψ updated
+    # independently so value gradients don't corrupt policy gradients)
+    agent            = Agent(obs_dim, args.num_aps, num_channels).to(device)
+    actor_params     = list(agent.actor_trunk.parameters()) + list(agent.actor_heads.parameters())
+    critic_params    = list(agent.critic.parameters())
+    actor_optimizer  = optim.Adam(actor_params,  lr=args.learning_rate, eps=1e-5)
+    critic_optimizer = optim.Adam(critic_params, lr=args.learning_rate, eps=1e-5)
 
     # Rollout buffers — no num_envs dimension (single env)
     obs      = torch.zeros((args.num_steps, obs_dim), device=device)
     actions  = torch.zeros((args.num_steps, args.num_aps), device=device, dtype=torch.long)
-    logprobs = torch.zeros(args.num_steps, device=device)
+    logprobs = torch.zeros((args.num_steps, args.num_aps), device=device)
     rewards  = torch.zeros(args.num_steps, device=device)
     dones    = torch.zeros(args.num_steps, device=device)
     values   = torch.zeros(args.num_steps, device=device)
@@ -242,7 +254,7 @@ if __name__ == "__main__":
                 action, logprob, _, value = agent.get_action_and_value(next_obs.unsqueeze(0))
                 values[step] = value.squeeze()
             actions[step]  = action.squeeze(0)
-            logprobs[step] = logprob.squeeze()
+            logprobs[step] = logprob.squeeze(0)                              # (num_aps,)
 
             next_obs_np, reward, terminated, truncated, info = env.step(actions[step].cpu().numpy())
             rewards[step] = torch.tensor(reward, dtype=torch.float32, device=device)
@@ -260,7 +272,8 @@ if __name__ == "__main__":
                     f"episode={episode}  step={global_step}"
                     f"  return={sum(ep_rewards):.3f}"
                     f"  throughput={info['throughput']:.1f}Mbps"
-                    f"  fairness={info['fairness']:.3f}"
+                    f"  fairness={info['fairness']:.3f}",
+                    flush=True,
                 )
                 ep_rewards, ep_infos = [], []
                 episode += 1
@@ -289,9 +302,18 @@ if __name__ == "__main__":
         # ------------------------------------------------------------------ #
         # PPO policy & value update                                            #
         # ------------------------------------------------------------------ #
-        b_values = values.detach()  # snapshot of old value estimates for clipped loss
-        b_inds   = np.arange(args.batch_size)
+        b_inds    = np.arange(args.batch_size)
         clipfracs: list[float] = []
+
+        # Rollout-level advantage normalisation (paper Algorithm 2, L6):
+        # normalise once over the full rollout before splitting into minibatches
+        # so all minibatches share the same scale throughout this iteration.
+        if args.norm_adv:
+            advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-8)
+
+        # Entropy coefficient: linear anneal over training (paper Algorithm 2, L17)
+        ent_frac = 1.0 - (iteration - 1.0) / args.num_iterations
+        ent_coef = args.ent_coef_end + ent_frac * (args.ent_coef_start - args.ent_coef_end)
 
         for epoch in range(args.update_epochs):
             np.random.shuffle(b_inds)
@@ -301,55 +323,59 @@ if __name__ == "__main__":
                 _, newlogprob, entropy, newvalue = agent.get_action_and_value(
                     obs[mb_inds], actions[mb_inds]
                 )
-                logratio = newlogprob - logprobs[mb_inds]
-                ratio    = logratio.exp()
+                # Per-AP log-ratio and ratio — shape (minibatch, num_aps)
+                per_ap_logratio = newlogprob - logprobs[mb_inds]
+                per_ap_ratio    = per_ap_logratio.exp()
 
                 with torch.no_grad():
-                    old_approx_kl = (-logratio).mean()
-                    approx_kl     = ((ratio - 1) - logratio).mean()
-                    clipfracs.append(((ratio - 1.0).abs() > args.clip_coef).float().mean().item())
+                    old_approx_kl = (-per_ap_logratio).mean()
+                    approx_kl     = ((per_ap_ratio - 1) - per_ap_logratio).mean()
+                    clipfracs.append(((per_ap_ratio - 1.0).abs() > args.clip_coef).float().mean().item())
 
                 mb_adv = advantages[mb_inds]
-                if args.norm_adv:
-                    mb_adv = (mb_adv - mb_adv.mean()) / (mb_adv.std() + 1e-8)
 
-                # Clipped policy loss
+                # Per-AP clipped policy loss (paper Algorithm 2, L11)
+                # Expand advantage to (minibatch, 1) so it broadcasts over num_aps.
+                # Sum over APs then mean over batch — consistent with how entropy is
+                # computed (sum of per-AP values), avoids 6× gradient dilution from mean.
+                mb_adv_exp = mb_adv.unsqueeze(-1)
                 pg_loss = torch.max(
-                    -mb_adv * ratio,
-                    -mb_adv * torch.clamp(ratio, 1 - args.clip_coef, 1 + args.clip_coef),
-                ).mean()
+                    -mb_adv_exp * per_ap_ratio,
+                    -mb_adv_exp * torch.clamp(per_ap_ratio, 1 - args.clip_coef, 1 + args.clip_coef),
+                ).sum(dim=1).mean()
 
-                # Clipped value loss
+                # Actor update: policy loss + entropy bonus (paper L14)
+                # Decoupled from critic: actor_optimizer only touches actor params.
+                actor_loss = pg_loss - ent_coef * entropy.mean()
+                actor_optimizer.zero_grad()
+                actor_loss.backward(retain_graph=True)
+                nn.utils.clip_grad_norm_(actor_params, args.max_grad_norm)
+                actor_optimizer.step()
+
+                # Value loss: plain MSE (paper Algorithm 2, L12 — no clipping)
                 newvalue = newvalue.view(-1)
-                if args.clip_vloss:
-                    v_clipped = b_values[mb_inds] + torch.clamp(
-                        newvalue - b_values[mb_inds], -args.clip_coef, args.clip_coef
-                    )
-                    v_loss = 0.5 * torch.max(
-                        (newvalue    - returns[mb_inds]) ** 2,
-                        (v_clipped   - returns[mb_inds]) ** 2,
-                    ).mean()
-                else:
-                    v_loss = 0.5 * ((newvalue - returns[mb_inds]) ** 2).mean()
+                v_loss = 0.5 * ((newvalue - returns[mb_inds]) ** 2).mean()
 
-                entropy_loss = entropy.mean()
-                loss = pg_loss - args.ent_coef * entropy_loss + v_loss * args.vf_coef
-
-                optimizer.zero_grad()
-                loss.backward()
-                nn.utils.clip_grad_norm_(agent.parameters(), args.max_grad_norm)
-                optimizer.step()
+                # Critic update: value loss only (paper L15)
+                critic_optimizer.zero_grad()
+                v_loss.backward()
+                nn.utils.clip_grad_norm_(critic_params, args.max_grad_norm)
+                critic_optimizer.step()
 
             if args.target_kl is not None and approx_kl > args.target_kl:
                 break
 
+        entropy_loss = entropy.mean()  # last minibatch value — for logging
+
         # Diagnostics logged once per iteration
-        y_pred = b_values.cpu().numpy()
-        y_true = returns.cpu().numpy()
+        # explained_var: how well the value function explains the actual returns
+        y_pred = values.detach().cpu().numpy()
+        y_true = returns.detach().cpu().numpy()
         var_y  = np.var(y_true)
         explained_var = np.nan if var_y == 0 else 1 - np.var(y_true - y_pred) / var_y
 
-        writer.add_scalar("charts/learning_rate",      optimizer.param_groups[0]["lr"], global_step)
+        writer.add_scalar("charts/ent_coef",          ent_coef,                            global_step)
+        writer.add_scalar("charts/learning_rate",      actor_optimizer.param_groups[0]["lr"], global_step)
         writer.add_scalar("losses/value_loss",         v_loss.item(),                   global_step)
         writer.add_scalar("losses/policy_loss",        pg_loss.item(),                  global_step)
         writer.add_scalar("losses/entropy",            entropy_loss.item(),             global_step)

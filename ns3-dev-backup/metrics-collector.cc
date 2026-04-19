@@ -9,7 +9,7 @@
  *                   (proxy: 100 drops/interval = scale max of 100)
  *   queue         – packets waiting in the AC_BE TXOP queue at the AP
  *   delay         – average end-to-end delay (ms) from FlowMonitor deltas
- *   cqi           – packet success ratio: 100 * rx / (rx + drops), 0-100
+ *   link_quality  – packet delivery ratio: 100 * rx / (rx + drops), 0-100
  *                   (falls back to 50.0 when both rx and drops are zero)
  *   throughput    – aggregate downlink Mbps across all APs for the interval
  *   per_ap_throughput – per-AP downlink Mbps
@@ -160,7 +160,7 @@ CollectObservation(int step, bool done)
     std::vector<double> interference(g_numAps, 0.0);
     std::vector<double> queue(g_numAps, 0.0);
     std::vector<double> delay(g_numAps, 0.0);
-    std::vector<double> cqi(g_numAps, 0.0);
+    std::vector<double> link_quality(g_numAps, 0.0);
     std::vector<double> perApTp(g_numAps, 0.0);
     double              totalTp = 0.0;
 
@@ -195,11 +195,11 @@ CollectObservation(int step, bool done)
         g_aps[i].rxDropLast      = g_aps[i].rxDropCount;
         interference[i]          = std::min(100.0, static_cast<double>(drops));
 
-        // ------ CQI (channel quality, 0-100) ------
-        // Packet success ratio within the interval.
+        // ------ Link quality (PDR, 0-100) ------
+        // Packet delivery ratio within the interval: 100 * rx / (rx + drops).
         // Falls back to 50.0 (neutral) when no data has flowed.
         double denom = static_cast<double>(deltaRx + drops);
-        cqi[i] = (denom > 0.0) ? std::min(100.0, 100.0 * deltaRx / denom) : 50.0;
+        link_quality[i] = (denom > 0.0) ? std::min(100.0, 100.0 * deltaRx / denom) : 50.0;
     }
 
     // ------ Packet loss % (cumulative FlowMonitor lost / tx across all flows) ------
@@ -227,7 +227,7 @@ CollectObservation(int step, bool done)
     WriteDoubleArray(ss, "interference", interference);
     WriteDoubleArray(ss, "queue",        queue);
     WriteDoubleArray(ss, "delay",        delay);
-    WriteDoubleArray(ss, "cqi",          cqi);
+    WriteDoubleArray(ss, "link_quality", link_quality);
     ss << "\"throughput\":" << totalTp << ",";
     WriteDoubleArray(ss, "per_ap_throughput", perApTp);
     ss << "\"packet_loss\":" << packetLoss << ",";

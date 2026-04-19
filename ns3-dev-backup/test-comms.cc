@@ -11,7 +11,7 @@
  *
  * Observation format (one JSON line on stdout):
  *   {"step":<int>, "interference":[...], "queue":[...], "delay":[...],
- *    "cqi":[...], "throughput":<float>, "per_ap_throughput":[...],
+ *    "link_quality":[...], "throughput":<float>, "per_ap_throughput":[...],
  *    "packet_loss":<float>, "done":<bool>}
  *
  * Action format (one JSON line on stdin):
@@ -63,7 +63,7 @@ static std::string MakeObservation(int step, int numAps, bool done)
     std::vector<double> interference(numAps);
     std::vector<double> queue(numAps);
     std::vector<double> delay(numAps);
-    std::vector<double> cqi(numAps);
+    std::vector<double> link_quality(numAps);
     std::vector<double> perApThroughput(numAps);
 
     for (int i = 0; i < numAps; ++i)
@@ -77,8 +77,8 @@ static std::string MakeObservation(int step, int numAps, bool done)
         // delay: 0-500 range (ms)
         delay[i] = 1.0 + i * 0.5 + step * 0.2;
 
-        // cqi: 0-100, inversely related to interference
-        cqi[i] = std::max(0.0, 90.0 - i * 5.0 - step * 1.5);
+        // link_quality (PDR): 0-100, inversely related to interference
+        link_quality[i] = std::max(0.0, 90.0 - i * 5.0 - step * 1.5);
 
         // per-AP throughput (Mbps)
         perApThroughput[i] = 5.0 + i * 0.5 + step * 0.3;
@@ -93,7 +93,7 @@ static std::string MakeObservation(int step, int numAps, bool done)
     WriteDoubleArray(ss, "interference", interference);
     WriteDoubleArray(ss, "queue", queue);
     WriteDoubleArray(ss, "delay", delay);
-    WriteDoubleArray(ss, "cqi", cqi);
+    WriteDoubleArray(ss, "link_quality", link_quality);
     ss << "\"throughput\":" << totalThroughput << ",";
     WriteDoubleArray(ss, "per_ap_throughput", perApThroughput);
     ss << "\"packet_loss\":0.5,";

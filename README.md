@@ -22,15 +22,15 @@ wifi-spectrum-env.cc             wifi_spectrum_env.py  (Gymnasium)
   16 STA/AP                        ppo.py  /  dqn.py  (CleanRL)
   25 × 5 GHz channels              callbacks.py
   100 ms decision interval         replay_buffer.py
-  metrics: I, Q, D, CQI
+  metrics: I, Q, D, LQ
 ```
 
 At each decision step NS-3 sends a 24-dimensional observation vector (interference, queue size,
-delay, and CQI for each of the 6 APs) to the Python agent, which replies with a channel
+delay, and link quality for each of the 6 APs) to the Python agent, which replies with a channel
 assignment (one of 25 5 GHz channels per AP). NS-3 executes the assignment, simulates 100 ms,
 and returns the next observation.
 
-**State space**: `Box((24,), float32)` — `[I, Q, D, CQI]` per AP  
+**State space**: `Box((24,), float32)` — `[I, Q, D, LQ]` per AP  (LQ = link quality = packet delivery ratio, 0–100)  
 **Action space**: `MultiDiscrete([25] * 6)` — channel index 0–24 per AP  
 **Reward** (pilot, interference-dominant):
 

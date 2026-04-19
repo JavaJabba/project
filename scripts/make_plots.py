@@ -40,13 +40,15 @@ COLOURS = {
     "PPO":           "#2196F3",
     "DQN":           "#4CAF50",
     "fixed_same_ch": "#F44336",
+    "obsspd":        "#9C27B0",
     "random":        "#FF9800",
 }
-METHOD_ORDER  = ["PPO", "DQN", "fixed_same_ch", "random"]
+METHOD_ORDER  = ["PPO", "DQN", "fixed_same_ch", "obsspd", "random"]
 METHOD_LABELS = {
     "PPO":           "PPO",
     "DQN":           "DQN",
     "fixed_same_ch": "Fixed same-ch",
+    "obsspd":        "OBSS/PD (802.11ax)",
     "random":        "Random",
 }
 SEED_COLORS = {1: "#E53935", 2: "#43A047", 3: "#1E88E5"}

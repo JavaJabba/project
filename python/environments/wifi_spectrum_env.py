@@ -3,7 +3,7 @@ python/environments/wifi_spectrum_env.py
 
 Gymnasium env wrapping the NS-3 802.11ax simulation.
 
-  obs   : Box((num_aps*4,), float32)  [I, Q, D, CQI] per AP
+  obs   : Box((num_aps*4,), float32)  [I, Q, D, LQ] per AP  (LQ = link_quality = PDR 0-100)
   action: MultiDiscrete([25]*num_aps) channel index per AP (all 25 5 GHz channels)
   reward: 0.5·(T/T_max) + 0.3·Jain(per_ap_throughput) − 0.2·(mean_I/100)
 
@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Per-feature observation bounds — must stay in sync with NS-3 side
 # ---------------------------------------------------------------------------
-_OBS_LOW: list[float]  = [0.0,   0.0,  0.0,  0.0]   # [I, Q, D, CQI]
+_OBS_LOW: list[float]  = [0.0,   0.0,  0.0,  0.0]   # [I, Q, D, LQ]
 _OBS_HIGH: list[float] = [100.0, 1000.0, 500.0, 100.0]
 
 # Theoretical 802.11ax peak throughput per AP (Mbps) — used for normalisation
@@ -52,6 +52,8 @@ class WifiSpectrumEnv(gym.Env):
         steps: int        = 100,
         decision_ms: int  = 100,
         seed: int | None  = None,
+        enable_obsspd: bool  = False,
+        obsspd_threshold: float = -72.0,
     ) -> None:
         assert 4 <= num_aps <= 8, f"num_aps must be in [4, 8], got {num_aps}"
         assert num_stas >= 1,     f"num_stas must be >= 1, got {num_stas}"
@@ -65,6 +67,8 @@ class WifiSpectrumEnv(gym.Env):
         self.steps       = steps
         self.decision_ms = decision_ms
         self._seed       = seed
+        self._enable_obsspd    = enable_obsspd
+        self._obsspd_threshold = obsspd_threshold
 
         self._num_features   = num_aps * 4
         self._max_throughput = num_aps * _MAX_THROUGHPUT_PER_AP
@@ -95,6 +99,9 @@ class WifiSpectrumEnv(gym.Env):
         if episode_seed is not None:
             # NS-3 RngStream rejects seed=0; clamp to [1, …]
             extra_args.append(f"--seed={max(1, episode_seed)}")
+        if self._enable_obsspd:
+            extra_args.append("--enableObssPd=true")
+            extra_args.append(f"--obssPdThreshold={self._obsspd_threshold}")
 
         self._bridge = NS3Bridge(
             binary      = "wifi-spectrum-env",
@@ -136,14 +143,14 @@ class WifiSpectrumEnv(gym.Env):
         self.close()
 
     def _flatten_obs(self, raw: dict) -> np.ndarray:
-        """Dict → flat float32 vector: [I, Q, D, CQI] × num_aps, clipped to bounds."""
+        """Dict → flat float32 vector: [I, Q, D, LQ] × num_aps, clipped to bounds."""
         obs = np.empty(self._num_features, dtype=np.float32)
         for i in range(self.num_aps):
             base          = i * 4
             obs[base]     = raw["interference"][i]
             obs[base + 1] = raw["queue"][i]
             obs[base + 2] = raw["delay"][i]
-            obs[base + 3] = raw["cqi"][i]
+            obs[base + 3] = raw["link_quality"][i]
         np.clip(obs, self.observation_space.low, self.observation_space.high, out=obs)
         return obs
 
@@ -189,7 +196,7 @@ class WifiSpectrumEnv(gym.Env):
             "interference":      [float(v) for v in raw["interference"]],
             "delay":             [float(v) for v in raw["delay"]],
             "queue":             [float(v) for v in raw["queue"]],
-            "cqi":               [float(v) for v in raw["cqi"]],
+            "link_quality":      [float(v) for v in raw["link_quality"]],
             "packet_loss":       float(raw["packet_loss"]),
             "done":              bool(raw["done"]),
             "reward":            float(reward),

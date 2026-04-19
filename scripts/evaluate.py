@@ -71,6 +71,18 @@ def fixed_policy(num_aps: int, channel_idx: int = 5) -> Policy:
     return lambda _obs: action.copy()
 
 
+def fixed_spread_policy(num_aps: int) -> Policy:
+    """Evenly spread APs across the 25 available 5 GHz channels.
+
+    Models a well-configured CSMA/CA deployment where an administrator has
+    manually assigned non-overlapping channels — the paper's primary baseline.
+    For 6 APs this gives indices [0, 4, 8, 12, 16, 20].
+    """
+    step = 25 // num_aps
+    action = np.array([i * step for i in range(num_aps)], dtype=np.int64)
+    return lambda _obs: action.copy()
+
+
 def random_policy(action_space) -> Policy:
     """Uniform random sample from the MultiDiscrete action space."""
     return lambda _obs: action_space.sample()
@@ -221,16 +233,32 @@ if __name__ == "__main__":
 
     # fixed_same_ch: all APs on the same channel (index 0 = ch 36) — maximum
     # co-channel interference, models worst-case static assignment (CSMA/CA proxy).
-    policies: list[tuple[str, Policy | None]] = [
-        (trained_label,  trained_pol),
-        ("fixed_same_ch", fixed_policy(num_aps, channel_idx=0)),
-        ("random",        None),  # resolved below with env.action_space
+    # obsspd: fixed initial channels + 802.11ax OBSS/PD spatial reuse enabled in NS-3.
+    #         The Python agent holds channels constant; NS-3 suppresses OBSS frames
+    #         below the -72 dBm threshold to recover spatial reuse gain.
+    def make_env_obsspd() -> WifiSpectrumEnv:
+        return WifiSpectrumEnv(
+            num_aps=num_aps,
+            num_stas=num_stas,
+            steps=steps,
+            decision_ms=decision_ms,
+            enable_obsspd=True,
+            obsspd_threshold=-72.0,
+        )
+
+    EnvFactory = Callable[[], WifiSpectrumEnv]
+    policies: list[tuple[str, Policy | None, EnvFactory]] = [
+        (trained_label,   trained_pol,                          make_env),
+        ("fixed_spread",  fixed_spread_policy(num_aps),         make_env),
+        ("fixed_same_ch", fixed_policy(num_aps, channel_idx=0), make_env),
+        ("obsspd",        fixed_policy(num_aps, channel_idx=0), make_env_obsspd),
+        ("random",        None,                                  make_env),  # resolved below with env.action_space
     ]
 
     results: dict[str, dict] = {}
 
-    for name, pol in policies:
-        env = make_env()
+    for name, pol, env_factory in policies:
+        env = env_factory()
         if pol is None:
             pol = random_policy(env.action_space)
 
@@ -270,13 +298,14 @@ if __name__ == "__main__":
         print("  ".join(v.ljust(w) for v, w in zip(row, widths)))
     print(sep)
 
-    # Throughput improvement vs fixed_same_ch (CSMA/CA proxy)
-    ref_tp     = results["fixed_same_ch"]["mean_throughput_mbps"]
+    # Throughput improvement vs baselines
     trained_tp = results[trained_label]["mean_throughput_mbps"]
-    if ref_tp > 0:
-        improvement = (trained_tp - ref_tp) / ref_tp * 100
-        target_met  = "✓" if improvement >= 38 else "✗ (target: +38%)"
-        print(f"\nThroughput improvement vs fixed_same_ch: {improvement:+.1f}% {target_met}")
+    for ref_name in ("fixed_spread", "fixed_same_ch"):
+        ref_tp = results[ref_name]["mean_throughput_mbps"]
+        if ref_tp > 0:
+            improvement = (trained_tp - ref_tp) / ref_tp * 100
+            target_met  = "✓" if improvement >= 38 else "✗ (target: +38%)"
+            print(f"Throughput improvement vs {ref_name}: {improvement:+.1f}% {target_met}")
 
     # ------------------------------------------------------------------
     # Save JSON

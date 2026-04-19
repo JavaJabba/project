@@ -131,16 +131,10 @@ def run_one(
     """
     stas_per_ap = min(max(1, total_users // num_aps), max_stas_per_ap)
 
-    # Inject PPO-specific rollout hyperparms:
-    #   --num-steps=100      → 10000/100 = 100 gradient updates per run (was 20)
-    #   --num-minibatches=4  → minibatch_size = 100/4 = 25 (PPO spec minimum)
     # DQN updates every step after warm-up so it doesn't use num_steps.
+    # PPO uses its own num_steps / num_minibatches defaults from agents/ppo.py Args;
+    # do NOT inject overrides here so that the agent's dataclass values are respected.
     algo_extra: list[str] = []
-    if algo == "ppo":
-        if not any(a.startswith("--num-steps") for a in extra):
-            algo_extra += ["--num-steps=100"]
-        if not any(a.startswith("--num-minibatches") for a in extra):
-            algo_extra += ["--num-minibatches=4"]
 
     cmd = [
         sys.executable, "-m", f"python.agents.{algo}",

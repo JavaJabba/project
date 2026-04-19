@@ -20,7 +20,7 @@ JSON formats
       "interference":      [<float> x num_aps],   // 0-100
       "queue":             [<float> x num_aps],   // packets
       "delay":             [<float> x num_aps],   // ms
-      "cqi":               [<float> x num_aps],   // 0-100
+      "link_quality":      [<float> x num_aps],   // 0-100, packet delivery ratio
       "throughput":        <float>,               // Mbps, aggregate
       "per_ap_throughput": [<float> x num_aps],   // Mbps per AP
       "packet_loss":       <float>,               // %

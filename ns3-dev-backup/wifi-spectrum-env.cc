@@ -22,7 +22,7 @@
  *
  * Observation JSON (stdout, one line per step):
  *   {"step":<int>, "interference":[...], "queue":[...], "delay":[...],
- *    "cqi":[...], "throughput":<float>, "per_ap_throughput":[...],
+ *    "link_quality":[...], "throughput":<float>, "per_ap_throughput":[...],
  *    "packet_loss":<float>, "done":<bool>}
  *
  * Action JSON (stdin, one line per step):
@@ -58,6 +58,7 @@
 #include "ns3/string.h"
 #include "ns3/udp-client-server-helper.h"
 #include "ns3/uinteger.h"
+#include "ns3/obss-pd-algorithm.h"
 #include "ns3/wifi-mac.h"
 #include "ns3/wifi-static-setup-helper.h"
 
@@ -118,18 +119,22 @@ StepCallback()
 // main
 int main(int argc, char* argv[])
 {
-    int    numAps       = 6;
-    int    numStasPerAp = 5;
-    int    steps        = 50;
-    double decisionMs   = 100.0;
-    int    seed         = 42;
+    int    numAps          = 6;
+    int    numStasPerAp    = 5;
+    int    steps           = 50;
+    double decisionMs      = 100.0;
+    int    seed            = 42;
+    bool   enableObssPd    = false;
+    double obssPdThreshold = -72.0;
 
     CommandLine cmd(__FILE__);
-    cmd.AddValue("numAps",       "Number of access points (1-8)",    numAps);
-    cmd.AddValue("numStasPerAp", "Number of stations per AP",         numStasPerAp);
-    cmd.AddValue("steps",        "Number of RL decision steps",       steps);
-    cmd.AddValue("decisionMs",   "Decision interval in milliseconds", decisionMs);
-    cmd.AddValue("seed",         "Random seed for reproducibility",   seed);
+    cmd.AddValue("numAps",          "Number of access points (1-8)",                    numAps);
+    cmd.AddValue("numStasPerAp",    "Number of stations per AP",                        numStasPerAp);
+    cmd.AddValue("steps",           "Number of RL decision steps",                      steps);
+    cmd.AddValue("decisionMs",      "Decision interval in milliseconds",                decisionMs);
+    cmd.AddValue("seed",            "Random seed for reproducibility",                  seed);
+    cmd.AddValue("enableObssPd",    "Enable 802.11ax OBSS/PD spatial reuse baseline",  enableObssPd);
+    cmd.AddValue("obssPdThreshold", "OBSS/PD CCA threshold in dBm (default -72.0)",    obssPdThreshold);
     cmd.Parse(argc, argv);
 
     NS_ASSERT_MSG(numAps >= 1 && numAps <= 8, "numAps must be in [1, 8]");
@@ -185,6 +190,12 @@ int main(int argc, char* argv[])
         wifi.SetRemoteStationManager("ns3::ConstantRateWifiManager", "DataMode", StringValue("HeMcs7"), "ControlMode", StringValue("OfdmRate24Mbps"));
         wifi.ConfigHeOptions("GuardInterval", TimeValue(NanoSeconds(800)));
 
+        if (enableObssPd)
+        {
+            wifi.SetObssPdAlgorithm("ns3::ConstantObssPdAlgorithm",
+                                    "ObssPdLevel", DoubleValue(obssPdThreshold));
+        }
+
         WifiMacHelper mac;
 
         mac.SetType("ns3::StaWifiMac", "Ssid", SsidValue(ssid), "MpduBufferSize", UintegerValue(64));
@@ -196,6 +207,14 @@ int main(int argc, char* argv[])
         WifiHelper::AssignStreams(apDev,  streamBase);
         WifiHelper::AssignStreams(staDev, streamBase + 50);
         streamBase += 100;
+
+        if (enableObssPd)
+        {
+            // BSS color must be unique and in [1, 63]; we use AP index + 1.
+            auto apWifiDev = DynamicCast<WifiNetDevice>(apDev.Get(0));
+            apWifiDev->GetHeConfiguration()->SetAttribute("BssColor",
+                                                          UintegerValue(static_cast<uint8_t>(i + 1)));
+        }
 
         g_aps[i].apDev = DynamicCast<WifiNetDevice>(apDev.Get(0));
         NS_ASSERT(g_aps[i].apDev);
@@ -209,10 +228,11 @@ int main(int argc, char* argv[])
         WifiStaticSetupHelper::SetStaticBlockAck(g_aps[i].apDev, staDev, {0});
 
         // Mobility: AP in centre, STAs in a ring at 8 m
+        // AP grid spacing: 10 m (dense indoor deployment)
         MobilityHelper mobility;
         auto pos = CreateObject<ListPositionAllocator>();
-        double apX = (i % 3) * 60.0;
-        double apY = (i / 3) * 60.0;
+        double apX = (i % 3) * 10.0;
+        double apY = (i / 3) * 10.0;
         pos->Add(Vector(apX, apY, 0.0));
         for (int j = 0; j < numStasPerAp; j++)
         {

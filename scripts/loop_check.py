@@ -46,7 +46,7 @@ def action_to_channels(action: np.ndarray, ch_names: list[int]) -> list[int]:
 
 
 def print_obs(obs: np.ndarray, num_aps: int) -> None:
-    fields = ["Interference", "Queue     ", "Delay(ms) ", "CQI       "]
+    fields = ["Interference", "Queue     ", "Delay(ms) ", "LinkQuality"]
     print(f"  {'':18s}", end="")
     for i in range(num_aps):
         print(f"  AP{i+1:d}  ", end="")
